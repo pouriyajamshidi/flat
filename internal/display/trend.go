@@ -4,6 +4,8 @@ import (
 	"math/bits"
 	"net/netip"
 	"time"
+
+	"github.com/pouriyajamshidi/flat/internal/packet"
 )
 
 const (
@@ -29,8 +31,12 @@ type trend struct {
 // It has no lock, so use it from one goroutine only.
 type Trends map[endpoint]trend
 
-// add puts the latency at the end of the server's trend and returns the trend
-func (trends Trends) add(server endpoint, ms float64, now time.Time) string {
+// Add remembers how long a reply took
+func (trends Trends) Add(reply packet.Packet, latency time.Duration) {
+	trends.add(serverOf(reply), toMs(latency), time.Now())
+}
+
+func (trends Trends) add(server endpoint, ms float64, now time.Time) {
 	trend, seen := trends[server]
 	if !seen {
 		trend.low, trend.high = ms, ms
@@ -49,8 +55,6 @@ func (trends Trends) add(server endpoint, ms float64, now time.Time) string {
 	trend.lastSeen = now
 
 	trends[server] = trend
-
-	return string(trend.bars)
 }
 
 // bar goes one step up each time the latency doubles:

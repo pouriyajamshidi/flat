@@ -336,7 +336,7 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 			case userInput.Live:
 				trends.Add(packetAttrs, latency)
 			default:
-				trends.PrintReply(packetAttrs, latency)
+				display.PrintReply(packetAttrs, latency)
 			}
 
 		case errors.Is(err, os.ErrDeadlineExceeded): // No traffic, but housekeeping is due

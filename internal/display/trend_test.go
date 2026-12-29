@@ -28,8 +28,11 @@ func TestTrendKeepsTheLatestLatenciesOfEachServer(t *testing.T) {
 		trends.add(tcp, 1, now)
 	}
 
-	require.Equal(t, "▁▁▁▁▁▁▁▁▁▇", trends.add(tcp, 100, now)) // The first one is gone
-	require.Equal(t, "█", trends.add(udp, 200, now))
+	trends.add(tcp, 100, now)
+	trends.add(udp, 200, now)
+
+	require.Equal(t, "▁▁▁▁▁▁▁▁▁▇", string(trends[tcp].bars)) // The first one is gone
+	require.Equal(t, "█", string(trends[udp].bars))
 }
 
 func TestPruneForgetsQuietServers(t *testing.T) {
