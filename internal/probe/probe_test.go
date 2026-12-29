@@ -11,6 +11,9 @@ import (
 	"github.com/vishvananda/netns"
 )
 
+// TC_ACT_UNSPEC (-1) lets the tc filters after ours see the packet too
+const tcActUnspec = ^uint32(0)
+
 func TestTCPv4SYNPacket(t *testing.T) {
 	prbe := probe{}
 	err := prbe.loadObjects()
@@ -20,7 +23,7 @@ func TestTCPv4SYNPacket(t *testing.T) {
 	res, out, err := prbe.bpfObjects.Flat.Test(in)
 
 	require.NoError(t, err)
-	require.Equal(t, uint32(0), res)
+	require.Equal(t, tcActUnspec, res)
 	require.Equal(t, in, out)
 }
 
@@ -33,7 +36,7 @@ func TestTCPv4ACKPacket(t *testing.T) {
 	res, out, err := prbe.bpfObjects.Flat.Test(in)
 
 	require.NoError(t, err)
-	require.Equal(t, uint32(0), res)
+	require.Equal(t, tcActUnspec, res)
 	require.Equal(t, in, out)
 }
 
@@ -46,7 +49,7 @@ func TestTCPv4SYNACKPacket(t *testing.T) {
 	res, out, err := prbe.bpfObjects.Flat.Test(in)
 
 	require.NoError(t, err)
-	require.Equal(t, uint32(0), res)
+	require.Equal(t, tcActUnspec, res)
 	require.Equal(t, in, out)
 }
 
