@@ -93,13 +93,7 @@ The latency is green under 50 ms, yellow under 150 ms, and red from there on.
 
 With `-live`, you get one row per server instead, updated twice a second:
 
-```text
-flat  eth0  |  2 servers  |  Ctrl+C to quit
-
-PROTO  SERVER        COUNT    LAST ms     MIN ms     AVG ms     MAX ms   TTL  TREND
-TCP    1.1.1.1:443       3     20.000     10.000     20.000     30.000   57   ▅▄▅
-UDP    9.9.9.9:53        1    200.000    200.000    200.000    200.000   55   █
-```
+![flat live view](.images/live.gif)
 
 - **TTL** is from the last reply.
 - **TREND** shows the last 10 latencies, with the newest on the right. A bar goes one step up each time the latency doubles: `▁` is under 2 ms and `█` is 128 ms or more.
