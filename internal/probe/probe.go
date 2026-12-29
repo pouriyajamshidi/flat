@@ -280,6 +280,7 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 	}
 
 	flows := make(flowtable.FlowTable)
+	trends := make(display.Trends)
 
 	probe, err := newProbe(userInput)
 
@@ -323,7 +324,7 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 			}
 
 			if latency, ok := packet.CalcLatency(packetAttrs, flows); ok {
-				display.PrintReply(packetAttrs, latency)
+				trends.PrintReply(packetAttrs, latency)
 			}
 
 		case errors.Is(err, os.ErrDeadlineExceeded): // No traffic, but housekeeping is due
@@ -347,6 +348,7 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 		reader.SetDeadline(nextHousekeeping)
 
 		flows.Prune()
+		trends.Prune(time.Now())
 
 		dropped, err := probe.droppedPackets()
 		if err != nil {

@@ -33,11 +33,13 @@ func TestFormatReply(t *testing.T) {
 	tcp := newReply(6, "1.1.1.1:443", "192.168.1.20:51514")
 	udp := newReply(17, "[2606:4700::1111]:53", "[2001:db8::20]:40112")
 
-	require.Equal(t,
-		"17:25:01  TCP      11.482 ms   57   192.168.1.20:51514      1.1.1.1:443",
-		color.ClearCode(formatReply(tcp, 11_482*time.Microsecond, now)))
+	trends := Trends{}
 
 	require.Equal(t,
-		"17:25:01  UDP     214.905 ms   57   [2001:db8::20]:40112    [2606:4700::1111]:53",
-		color.ClearCode(formatReply(udp, 214_905*time.Microsecond, now)))
+		"17:25:01  TCP      11.482 ms   ▄            57   192.168.1.20:51514      1.1.1.1:443",
+		color.ClearCode(trends.formatReply(tcp, 11_482*time.Microsecond, now)))
+
+	require.Equal(t,
+		"17:25:01  UDP     214.905 ms   █            57   [2001:db8::20]:40112    [2606:4700::1111]:53",
+		color.ClearCode(trends.formatReply(udp, 214_905*time.Microsecond, now)))
 }
