@@ -290,59 +290,65 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 	}
 	defer reader.Close()
 
-	eventChan := make(chan []byte)
+	// Closing the reader makes ReadInto return right away
+	stop := context.AfterFunc(ctx, func() { reader.Close() })
+	defer stop()
 
-	go func() {
-		for {
-			event, err := reader.Read()
-			if errors.Is(err, os.ErrClosed) { // The reader is closed on shutdown
-				return
-			}
-			if err != nil {
-				log.Printf("Failed reading from ringbuf: %v", err)
-				return
-			}
+	const housekeepingInterval = 10 * time.Second
 
-			eventChan <- event.RawSample
-		}
-	}()
+	nextHousekeeping := time.Now().Add(housekeepingInterval)
+	reader.SetDeadline(nextHousekeeping)
 
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
-
+	var event ringbuf.Record // Reused for every event
 	var lastDropped uint64
 
 	for {
-		select {
-		case <-ctx.Done():
-			log.Printf("%v... Exiting", context.Cause(ctx))
-			return probe.Close()
+		err := reader.ReadInto(&event)
 
-		case <-ticker.C:
-			flows.Prune()
-
-			dropped, err := probe.droppedPackets()
-			if err != nil {
-				log.Printf("Failed reading dropped packet count: %v", err)
-				continue
-			}
-
-			if dropped > lastDropped {
-				log.Printf("Ring buffer full: dropped %d packets in the last 10 seconds, results may be missing", dropped-lastDropped)
-			}
-
-			lastDropped = dropped
-
-		case pkt := <-eventChan:
-			packetAttrs, ok := packet.UnmarshalBinary(pkt)
+		switch {
+		case err == nil:
+			packetAttrs, ok := packet.UnmarshalBinary(event.RawSample)
 			if !ok {
-				log.Printf("Could not unmarshall packet: %+v", pkt)
+				log.Printf("Could not unmarshall packet: %+v", event.RawSample)
 				continue
 			}
 
 			if matchesFilter(packetAttrs, userInput) {
 				packet.CalcLatency(packetAttrs, flows)
 			}
+
+		case errors.Is(err, os.ErrDeadlineExceeded): // No traffic, but housekeeping is due
+
+		case errors.Is(err, ringbuf.ErrClosed): // The reader is closed on shutdown
+			log.Printf("%v... Exiting", context.Cause(ctx))
+			return probe.Close()
+
+		default:
+			log.Printf("Failed reading from ringbuf: %v", err)
+			probe.Close()
+			return err
 		}
+
+		// The deadline may never pass under constant traffic, so check the time too
+		if time.Now().Before(nextHousekeeping) {
+			continue
+		}
+
+		nextHousekeeping = time.Now().Add(housekeepingInterval)
+		reader.SetDeadline(nextHousekeeping)
+
+		flows.Prune()
+
+		dropped, err := probe.droppedPackets()
+		if err != nil {
+			log.Printf("Failed reading dropped packet count: %v", err)
+			continue
+		}
+
+		if dropped > lastDropped {
+			log.Printf("Ring buffer full: dropped %d packets in the last 10 seconds, results may be missing", dropped-lastDropped)
+		}
+
+		lastDropped = dropped
 	}
 }
