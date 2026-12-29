@@ -11,6 +11,7 @@
 #define TC_ACT_UNSPEC    (-1) // Let the tc filters after ours see the packet too
 #define PACKET_BROADCAST 1
 #define PACKET_MULTICAST 2
+#define IP_OFFSET        0x1fff // Fragment offset bits of the IPv4 frag_off field
 
 struct {
     __uint(type, BPF_MAP_TYPE_RINGBUF);
@@ -59,6 +60,11 @@ static inline bool handle_ip_packet(void* head, void* tail, __u32* offset, struc
         *offset = sizeof(struct ethhdr) + ip->ihl * 4;
 
         if (ip->protocol != IPPROTO_TCP && ip->protocol != IPPROTO_UDP) {
+            return false;
+        }
+
+        // Only the first fragment has the TCP or UDP header, the others are all payload
+        if (ip->frag_off & bpf_htons(IP_OFFSET)) {
             return false;
         }
 
