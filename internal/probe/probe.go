@@ -64,8 +64,7 @@ func (p *probe) createQdisc() error {
 
 	err := p.handle.QdiscAdd(qdisc)
 	if errors.Is(err, unix.EEXIST) {
-		log.Printf("Using the qdisc that another program created")
-		return nil
+		return p.checkExistingQdisc()
 	}
 	if err != nil {
 		return err
@@ -74,6 +73,24 @@ func (p *probe) createQdisc() error {
 	p.qdisc = qdisc
 
 	return nil
+}
+
+// checkExistingQdisc makes sure the qdisc of another program is one we can use.
+// The older ingress qdisc sits in the same place, but it never sees outgoing packets.
+func (p *probe) checkExistingQdisc() error {
+	qdiscs, err := p.handle.QdiscList(p.iface)
+	if err != nil {
+		return err
+	}
+
+	for _, qdisc := range qdiscs {
+		if qdisc.Type() == "clsact" {
+			log.Printf("Using the clsact qdisc that is already there")
+			return nil
+		}
+	}
+
+	return errors.New("the interface already has an ingress qdisc, flat needs a clsact qdisc")
 }
 
 func (p *probe) createFilters() error {

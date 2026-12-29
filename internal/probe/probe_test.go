@@ -181,3 +181,17 @@ func TestCloseAfterPartialStartup(t *testing.T) {
 	require.NoError(t, prbe.Close())
 	require.False(t, hasClsact(t, lo))
 }
+
+func TestNewProbeRefusesIngressQdisc(t *testing.T) {
+	lo := privateLoopback(t)
+
+	require.NoError(t, netlink.QdiscAdd(&netlink.Ingress{QdiscAttrs: netlink.QdiscAttrs{
+		LinkIndex: lo.Attrs().Index,
+		Handle:    netlink.MakeHandle(0xffff, 0),
+		Parent:    netlink.HANDLE_INGRESS,
+	}}))
+
+	_, err := newProbe(lo)
+	require.ErrorContains(t, err, "ingress qdisc")
+	require.Empty(t, listFilters(t, lo))
+}
