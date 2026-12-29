@@ -12,6 +12,7 @@
 #define PACKET_BROADCAST 1
 #define PACKET_MULTICAST 2
 #define IP_OFFSET        0x1fff // Fragment offset bits of the IPv4 frag_off field
+#define MAX_HEADERS      94     // Most we ever read: Ethernet (14) + IPv4 with options (60) + TCP (20)
 
 struct {
     __uint(type, BPF_MAP_TYPE_RINGBUF);
@@ -38,19 +39,50 @@ struct packet_t {
     __u64 ts;
 };
 
+// Returns the header at the given offset, or NULL if the packet is too short for it.
+// Pulling is slow, so only do it when the header is not in the readable part.
+static __always_inline void* read_header(struct __sk_buff* skb, __u32 offset, __u32 size) {
+    void* header = (void*)(long)skb->data + offset;
+    void* tail = (void*)(long)skb->data_end; // End of the readable part
+
+    if (header + size > tail) {
+        if (skb->len < offset + size) {
+            return NULL;
+        }
+
+        if (bpf_skb_pull_data(skb, skb->len < MAX_HEADERS ? skb->len : MAX_HEADERS) < 0) {
+            return NULL;
+        }
+
+        // Pulling can move the packet, so get the pointers again
+        header = (void*)(long)skb->data + offset;
+        tail = (void*)(long)skb->data_end;
+
+        if (header + size > tail) {
+            return NULL;
+        }
+    }
+
+    return header;
+}
+
 // Returns true for a TCP or UDP packet
-static inline bool handle_ip_packet(void* head, void* tail, __u32* offset, struct packet_t* pkt) {
-    struct ethhdr* eth = head;
+static inline bool handle_ip_packet(struct __sk_buff* skb, __u32* offset, struct packet_t* pkt) {
+    struct ethhdr* eth;
     struct iphdr* ip;
     struct ipv6hdr* ipv6;
 
+    eth = read_header(skb, 0, sizeof(struct ethhdr));
+    if (!eth) { // Not an Ethernet frame
+        return false;
+    }
+
     switch (bpf_ntohs(eth->h_proto)) {
     case ETH_P_IP:
-        if (head + sizeof(struct ethhdr) + sizeof(struct iphdr) > tail) { // If the next layer is not IP, let the packet pass
+        ip = read_header(skb, sizeof(struct ethhdr), sizeof(struct iphdr));
+        if (!ip) {
             return false;
         }
-
-        ip = head + sizeof(struct ethhdr);
 
         if (ip->ihl < 5) { // Malformed header
             return false;
@@ -82,13 +114,12 @@ static inline bool handle_ip_packet(void* head, void* tail, __u32* offset, struc
         return true;
 
     case ETH_P_IPV6:
-        *offset = sizeof(struct ethhdr) + sizeof(struct ipv6hdr);
-
-        if (head + (*offset) > tail) {
+        ipv6 = read_header(skb, sizeof(struct ethhdr), sizeof(struct ipv6hdr));
+        if (!ipv6) {
             return false;
         }
 
-        ipv6 = head + sizeof(struct ethhdr);
+        *offset = sizeof(struct ethhdr) + sizeof(struct ipv6hdr);
 
         if (ipv6->nexthdr != IPPROTO_TCP && ipv6->nexthdr != IPPROTO_UDP) {
             return false;
@@ -108,17 +139,16 @@ static inline bool handle_ip_packet(void* head, void* tail, __u32* offset, struc
 }
 
 // Returns true for a packet that user space needs: TCP SYN, SYN/ACK or any UDP
-static inline bool handle_ip_segment(void* head, void* tail, __u32* offset, struct packet_t* pkt) {
+static inline bool handle_ip_segment(struct __sk_buff* skb, __u32 offset, struct packet_t* pkt) {
     struct tcphdr* tcp;
     struct udphdr* udp;
 
     switch (pkt->protocol) {
     case IPPROTO_TCP:
-        if (head + *offset + sizeof(struct tcphdr) > tail) {
+        tcp = read_header(skb, offset, sizeof(struct tcphdr));
+        if (!tcp) {
             return false;
         }
-
-        tcp = head + *offset;
 
         if (!tcp->syn) { // We only care about SYN and SYN/ACK
             return false;
@@ -133,11 +163,10 @@ static inline bool handle_ip_segment(void* head, void* tail, __u32* offset, stru
         return true;
 
     case IPPROTO_UDP:
-        if (head + *offset + sizeof(struct udphdr) > tail) {
+        udp = read_header(skb, offset, sizeof(struct udphdr));
+        if (!udp) {
             return false;
         }
-
-        udp = head + *offset;
 
         pkt->src_port = udp->source;
         pkt->dst_port = udp->dest;
@@ -152,20 +181,8 @@ static inline bool handle_ip_segment(void* head, void* tail, __u32* offset, stru
 
 SEC("tc")
 int flat(struct __sk_buff* skb) {
-
-    if (bpf_skb_pull_data(skb, 0) < 0) {
-        return TC_ACT_UNSPEC;
-    }
-
     // We only want unicast packets
     if (skb->pkt_type == PACKET_BROADCAST || skb->pkt_type == PACKET_MULTICAST) {
-        return TC_ACT_UNSPEC;
-    }
-
-    void* head = (void*)(long)skb->data;     // Start of the packet data
-    void* tail = (void*)(long)skb->data_end; // End of the packet data
-
-    if (head + sizeof(struct ethhdr) > tail) { // Not an Ethernet frame
         return TC_ACT_UNSPEC;
     }
 
@@ -176,11 +193,11 @@ int flat(struct __sk_buff* skb) {
 
     __u32 offset = 0;
 
-    if (!handle_ip_packet(head, tail, &offset, &pkt)) {
+    if (!handle_ip_packet(skb, &offset, &pkt)) {
         return TC_ACT_UNSPEC;
     }
 
-    if (!handle_ip_segment(head, tail, &offset, &pkt)) {
+    if (!handle_ip_segment(skb, offset, &pkt)) {
         return TC_ACT_UNSPEC;
     }
 
