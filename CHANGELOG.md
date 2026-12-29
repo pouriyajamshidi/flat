@@ -5,6 +5,21 @@
 ### Changed
 
 - Signal handling uses `signal.NotifyContext`. A second Ctrl+C now exits right away if shutdown hangs.
+- `-ip` and `-port` are checked in the kernel, so unwanted packets never reach user space.
+- Packets are only pulled into the readable part when a header is missing, instead of calling the slow helper for every packet.
+- The flow table is a plain map, and one loop reads the events and does the cleanup. This uses less CPU and memory per packet.
+- Pruning logs one line with the number of removed flows, instead of one line for each.
+- flat refuses to start on an interface with an old `ingress` qdisc, since it could not see outgoing packets there.
+- Removed `bpf/flat_portable.c`, which was not used.
+
+### Fixed
+
+- Other tc programs on the same interface keep getting packets while flat runs.
+- On exit, flat only removes its own tc filters. It used to delete the whole qdisc, including the filters of other programs.
+- Two UDP packets going the same way are no longer reported as a request and its reply. UDP latency is measured from the latest request.
+- IPv4 fragments after the first one are skipped. They have no ports, so flat used to report garbage ones.
+- Pruning no longer removes flows that have just arrived.
+- flat exits with an error when reading from the ring buffer fails, instead of running on without output.
 
 ## v0.6.0
 
