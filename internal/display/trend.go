@@ -17,25 +17,40 @@ type endpoint struct {
 	protocol uint8
 }
 
+// trend holds what we know about one server. The latencies are in milliseconds.
 type trend struct {
-	bars     []rune
-	lastSeen time.Time
+	bars                   []rune
+	count                  int
+	last, low, high, total float64
+	lastSeen               time.Time
 }
 
-// Trends remembers the latest latencies of each server as small bars.
+// Trends remembers the latencies of each server, the latest ones as small bars.
 // It has no lock, so use it from one goroutine only.
 type Trends map[endpoint]trend
 
 // add puts the latency at the end of the server's trend and returns the trend
 func (trends Trends) add(server endpoint, ms float64, now time.Time) string {
-	bars := append(trends[server].bars, bar(ms))
-	if len(bars) > trendLength {
-		bars = bars[1:]
+	trend, seen := trends[server]
+	if !seen {
+		trend.low, trend.high = ms, ms
 	}
 
-	trends[server] = trend{bars: bars, lastSeen: now}
+	trend.bars = append(trend.bars, bar(ms))
+	if len(trend.bars) > trendLength {
+		trend.bars = trend.bars[1:]
+	}
 
-	return string(bars)
+	trend.count++
+	trend.last = ms
+	trend.low = min(trend.low, ms)
+	trend.high = max(trend.high, ms)
+	trend.total += ms
+	trend.lastSeen = now
+
+	trends[server] = trend
+
+	return string(trend.bars)
 }
 
 // bar goes one step up each time the latency doubles:

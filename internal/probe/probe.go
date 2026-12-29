@@ -302,12 +302,18 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 	stop := context.AfterFunc(ctx, func() { reader.Close() })
 	defer stop()
 
+	const refreshInterval = 500 * time.Millisecond
 	const housekeepingInterval = 10 * time.Second
 
+	nextRefresh := time.Now().Add(refreshInterval)
 	nextHousekeeping := time.Now().Add(housekeepingInterval)
-	reader.SetDeadline(nextHousekeeping)
+	reader.SetDeadline(nextRefresh)
 
-	display.PrintHeader()
+	if userInput.Live {
+		display.ClearScreen()
+	} else {
+		display.PrintHeader()
+	}
 
 	var event ringbuf.Record // Reused for every event
 	var lastDropped uint64
@@ -323,7 +329,13 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 				continue
 			}
 
-			if latency, ok := packet.CalcLatency(packetAttrs, flows); ok {
+			latency, isReply := packet.CalcLatency(packetAttrs, flows)
+
+			switch {
+			case !isReply:
+			case userInput.Live:
+				trends.Add(packetAttrs, latency)
+			default:
 				trends.PrintReply(packetAttrs, latency)
 			}
 
@@ -340,26 +352,35 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 		}
 
 		// The deadline may never pass under constant traffic, so check the time too
-		if time.Now().Before(nextHousekeeping) {
+		if time.Now().Before(nextRefresh) {
 			continue
 		}
 
-		nextHousekeeping = time.Now().Add(housekeepingInterval)
-		reader.SetDeadline(nextHousekeeping)
+		nextRefresh = time.Now().Add(refreshInterval)
+		reader.SetDeadline(nextRefresh)
 
-		flows.Prune()
-		trends.Prune(time.Now())
+		if time.Now().After(nextHousekeeping) {
+			nextHousekeeping = time.Now().Add(housekeepingInterval)
 
-		dropped, err := probe.droppedPackets()
-		if err != nil {
-			log.Printf("Failed reading dropped packet count: %v", err)
-			continue
+			flows.Prune()
+			trends.Prune(time.Now())
+
+			dropped, err := probe.droppedPackets()
+			if err != nil {
+				log.Printf("Failed reading dropped packet count: %v", err)
+				continue
+			}
+
+			if dropped > lastDropped {
+				log.Printf("Ring buffer full: dropped %d packets in the last 10 seconds, results may be missing", dropped-lastDropped)
+			}
+
+			lastDropped = dropped
 		}
 
-		if dropped > lastDropped {
-			log.Printf("Ring buffer full: dropped %d packets in the last 10 seconds, results may be missing", dropped-lastDropped)
+		// Draw last, so it covers the log lines from above
+		if userInput.Live {
+			trends.Draw(userInput.Interface.Attrs().Name, lastDropped)
 		}
-
-		lastDropped = dropped
 	}
 }

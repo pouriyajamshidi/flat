@@ -35,6 +35,7 @@ func getUserInput() types.UserInput {
 	ifaceFlag := flag.String("i", "eth0", "interface to attach the probe to")
 	ipFlag := flag.String("ip", "", "IP address to track (optional)")
 	portFlag := flag.Uint("port", 0, "Port number to track (optional)")
+	liveFlag := flag.Bool("live", false, "Show one updating row per server (optional)")
 
 	flag.Parse()
 
@@ -48,6 +49,7 @@ func getUserInput() types.UserInput {
 	var userInput types.UserInput
 
 	userInput.Interface = iface
+	userInput.Live = *liveFlag
 
 	if *ipFlag != "" {
 		userInput.IP, err = netip.ParseAddr(*ipFlag)
