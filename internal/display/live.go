@@ -18,8 +18,8 @@ func ClearScreen() {
 
 // Draw shows one row per server, on top of what it drew before
 func (trends Trends) Draw(iface string, dropped uint64) {
-	height := 24
-	if size, err := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ); err == nil {
+	height := 24 // Some terminals do not know their size and say 0
+	if size, err := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ); err == nil && size.Row > 0 {
 		height = int(size.Row)
 	}
 
@@ -76,7 +76,7 @@ func (trends Trends) formatLive(iface string, dropped uint64, height int) string
 	}
 
 	if hidden := len(servers) - shown; hidden > 0 {
-		view.WriteString(color.OpFuzzy.Sprintf("%d more servers do not fit on the screen", hidden) + "\n")
+		view.WriteString(color.OpFuzzy.Sprintf("... and %d more", hidden) + "\n")
 	}
 
 	return view.String()

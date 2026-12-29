@@ -30,6 +30,6 @@ UDP    9.9.9.9:53        1    200.000    200.000    200.000    200.000   57   �
 
 PROTO  SERVER        COUNT    LAST ms     MIN ms     AVG ms     MAX ms   TTL  TREND
 TCP    1.1.1.1:443       3     20.000     10.000     20.000     30.000   57   ▅▄▅
-1 more servers do not fit on the screen
+... and 1 more
 `, color.ClearCode(trends.formatLive("eth0", 7, 6)))
 }
