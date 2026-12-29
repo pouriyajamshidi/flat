@@ -73,6 +73,8 @@ sudo flat -i eth0 -ip 1.1.1.1
 sudo flat -i eth0 -port 53
 # Or
 sudo flat -i eth0 -ip 1.1.1.1 -port 53
+# Or
+sudo flat -i eth0 -live
 ```
 
 If you compiled from source, run `sudo ./flat` from the project directory instead.
@@ -82,23 +84,37 @@ When both `-ip` and `-port` are given, a flow must match both.
 ### Output
 
 ```text
-TIME      PROTO      LATENCY   TREND        TTL  CLIENT                  SERVER
-17:25:01  TCP      11.482 ms   ▄▄▅▄         57   192.168.1.20:51514      1.1.1.1:443
-17:25:04  UDP     214.905 ms   ▅▅█          55   192.168.1.20:58821      9.9.9.9:53
+TIME      PROTO      LATENCY   TTL  CLIENT                  SERVER
+17:25:01  TCP      11.482 ms   57   192.168.1.20:51514      1.1.1.1:443
+17:25:04  UDP     214.905 ms   55   192.168.1.20:58821      9.9.9.9:53
 ```
 
-- **LATENCY** is green under 50 ms, yellow under 150 ms, and red from there on.
-- **TREND** shows the last 10 latencies of that server, with the newest on the right. A bar goes one step up each time the latency doubles: `▁` is under 2 ms and `█` is 128 ms or more.
+The latency is green under 50 ms, yellow under 150 ms, and red from there on.
+
+With `-live`, you get one row per server instead, updated twice a second:
+
+```text
+flat  eth0  |  2 servers  |  Ctrl+C to quit
+
+PROTO  SERVER        COUNT    LAST ms     MIN ms     AVG ms     MAX ms   TTL  TREND
+TCP    1.1.1.1:443       3     20.000     10.000     20.000     30.000   57   ▅▄▅
+UDP    9.9.9.9:53        1    200.000    200.000    200.000    200.000   55   █
+```
+
+- **TTL** is from the last reply.
+- **TREND** shows the last 10 latencies, with the newest on the right. A bar goes one step up each time the latency doubles: `▁` is under 2 ms and `█` is 128 ms or more.
+- Servers that are quiet for 10 minutes are removed.
 
 ## Flags
 
-**flat** supports four flags at the moment:
+**flat** supports five flags at the moment:
 
 | flag  | Description                         |
 | ----- | ----------------------------------- |
 | -i    | interface to attach the probe to    |
 | -ip   | IP address to filter on (optional)  |
 | -port | Port number to filter on (optional) |
+| -live | Show one updating row per server    |
 | -h    | Show help message                   |
 
 ---
