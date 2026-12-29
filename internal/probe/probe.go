@@ -272,13 +272,7 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 		return err
 	}
 
-	flowtable := flowtable.NewFlowTable()
-
-	go func() {
-		for range flowtable.Ticker.C {
-			flowtable.Prune()
-		}
-	}()
+	flows := make(flowtable.FlowTable)
 
 	probe, err := newProbe(userInput.Interface)
 
@@ -313,8 +307,8 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 		}
 	}()
 
-	dropTicker := time.NewTicker(10 * time.Second)
-	defer dropTicker.Stop()
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
 
 	var lastDropped uint64
 
@@ -322,10 +316,11 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 		select {
 		case <-ctx.Done():
 			log.Printf("%v... Exiting", context.Cause(ctx))
-			flowtable.Ticker.Stop()
 			return probe.Close()
 
-		case <-dropTicker.C:
+		case <-ticker.C:
+			flows.Prune()
+
 			dropped, err := probe.droppedPackets()
 			if err != nil {
 				log.Printf("Failed reading dropped packet count: %v", err)
@@ -346,7 +341,7 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 			}
 
 			if matchesFilter(packetAttrs, userInput) {
-				packet.CalcLatency(packetAttrs, flowtable)
+				packet.CalcLatency(packetAttrs, flows)
 			}
 		}
 	}
