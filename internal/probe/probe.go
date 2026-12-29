@@ -26,9 +26,8 @@ const twentyMegaBytes = tenMegaBytes * 2
 type probe struct {
 	iface      netlink.Link
 	handle     *netlink.Handle
-	qdisc      *clsact.ClsAct
+	qdisc      *clsact.ClsAct // Only set if we created it
 	bpfObjects *probeObjects
-	filters    []*netlink.BpfFilter
 }
 
 func setRlimit() error {
@@ -57,17 +56,22 @@ func (p *probe) loadObjects() error {
 func (p *probe) createQdisc() error {
 	log.Printf("Creating clsact qdisc")
 
-	p.qdisc = clsact.NewClsAct(&netlink.QdiscAttrs{
+	qdisc := clsact.NewClsAct(&netlink.QdiscAttrs{
 		LinkIndex: p.iface.Attrs().Index,
 		Handle:    netlink.MakeHandle(0xffff, 0),
 		Parent:    netlink.HANDLE_CLSACT,
 	})
 
-	if err := p.handle.QdiscAdd(p.qdisc); err != nil {
-		if err := p.handle.QdiscReplace(p.qdisc); err != nil {
-			return err
-		}
+	err := p.handle.QdiscAdd(qdisc)
+	if errors.Is(err, unix.EEXIST) {
+		log.Printf("Using the qdisc that another program created")
+		return nil
 	}
+	if err != nil {
+		return err
+	}
+
+	p.qdisc = qdisc
 
 	return nil
 }
@@ -75,45 +79,20 @@ func (p *probe) createQdisc() error {
 func (p *probe) createFilters() error {
 	log.Printf("Creating qdisc ingress/egress filters")
 
-	addFilter := func(attrs netlink.FilterAttrs) {
-		p.filters = append(p.filters, &netlink.BpfFilter{
-			FilterAttrs:  attrs,
-			Fd:           p.bpfObjects.probePrograms.Flat.FD(),
-			DirectAction: true,
-		})
-	}
+	for _, protocol := range []uint16{unix.ETH_P_IP, unix.ETH_P_IPV6} {
+		for _, parent := range []uint32{netlink.HANDLE_MIN_INGRESS, netlink.HANDLE_MIN_EGRESS} {
+			filter := &netlink.BpfFilter{
+				FilterAttrs: netlink.FilterAttrs{
+					LinkIndex: p.iface.Attrs().Index,
+					Handle:    netlink.MakeHandle(0xffff, 0),
+					Parent:    parent,
+					Protocol:  protocol,
+				},
+				Fd:           p.bpfObjects.Flat.FD(),
+				DirectAction: true,
+			}
 
-	addFilter(netlink.FilterAttrs{
-		LinkIndex: p.iface.Attrs().Index,
-		Handle:    netlink.MakeHandle(0xffff, 0),
-		Parent:    netlink.HANDLE_MIN_INGRESS,
-		Protocol:  unix.ETH_P_IP,
-	})
-
-	addFilter(netlink.FilterAttrs{
-		LinkIndex: p.iface.Attrs().Index,
-		Handle:    netlink.MakeHandle(0xffff, 0),
-		Parent:    netlink.HANDLE_MIN_EGRESS,
-		Protocol:  unix.ETH_P_IP,
-	})
-
-	addFilter(netlink.FilterAttrs{
-		LinkIndex: p.iface.Attrs().Index,
-		Handle:    netlink.MakeHandle(0xffff, 0),
-		Parent:    netlink.HANDLE_MIN_INGRESS,
-		Protocol:  unix.ETH_P_IPV6,
-	})
-
-	addFilter(netlink.FilterAttrs{
-		LinkIndex: p.iface.Attrs().Index,
-		Handle:    netlink.MakeHandle(0xffff, 0),
-		Parent:    netlink.HANDLE_MIN_EGRESS,
-		Protocol:  unix.ETH_P_IPV6,
-	})
-
-	for _, filter := range p.filters {
-		if err := p.handle.FilterAdd(filter); err != nil {
-			if err := p.handle.FilterReplace(filter); err != nil {
+			if err := p.handle.FilterAdd(filter); err != nil {
 				return err
 			}
 		}
@@ -161,9 +140,10 @@ func newProbe(iface netlink.Link) (*probe, error) {
 // Close removes whatever the probe has set up so far.
 // It keeps going on errors so a partially created probe is still cleaned up.
 func (p *probe) Close() error {
-	var firstErr error
+	filtersLeft, firstErr := p.removeFilters()
 
-	if p.qdisc != nil {
+	// Deleting the qdisc also deletes all filters on it, so only do that when none are left
+	if p.qdisc != nil && firstErr == nil && filtersLeft == 0 {
 		log.Println("Removing qdisc")
 		if err := p.handle.QdiscDel(p.qdisc); err != nil {
 			log.Printf("Failed deleting qdisc: %v", err)
@@ -185,6 +165,54 @@ func (p *probe) Close() error {
 	p.handle.Delete()
 
 	return firstErr
+}
+
+// removeFilters deletes only our own filters and returns how many filters of other programs are left
+func (p *probe) removeFilters() (int, error) {
+	if p.bpfObjects == nil {
+		return 0, nil
+	}
+
+	log.Println("Removing qdisc filters")
+
+	info, err := p.bpfObjects.Flat.Info()
+	if err != nil {
+		log.Printf("Failed getting eBPF program info: %v", err)
+		return 0, err
+	}
+
+	// Every kernel that has ring buffers also has program IDs
+	id, _ := info.ID()
+
+	var firstErr error
+	filtersLeft := 0
+
+	for _, parent := range []uint32{netlink.HANDLE_MIN_INGRESS, netlink.HANDLE_MIN_EGRESS} {
+		filters, err := p.handle.FilterList(p.iface, parent)
+		if err != nil {
+			log.Printf("Failed listing filters: %v", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+
+		for _, filter := range filters {
+			bpfFilter, ok := filter.(*netlink.BpfFilter)
+			if !ok || bpfFilter.Id != int(id) {
+				filtersLeft++
+				continue
+			}
+
+			if err := p.handle.FilterDel(filter); err != nil {
+				log.Printf("Failed deleting filter: %v", err)
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+	}
+
+	return filtersLeft, firstErr
 }
 
 // matchesFilter reports whether a packet matches the user's IP and port filters.
