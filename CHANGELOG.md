@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Replies are shown as a table, with the latency in green, yellow (50 ms or more) or red (150 ms or more). Scripts that read the old output need an update.
+- A new `TREND` column shows the last 10 latencies of each server.
 - Signal handling uses `signal.NotifyContext`. A second Ctrl+C now exits right away if shutdown hangs.
 - `-ip` and `-port` are checked in the kernel, so unwanted packets never reach user space.
 - Packets are only pulled into the readable part when a header is missing, instead of calling the slow helper for every packet.

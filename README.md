@@ -79,6 +79,17 @@ If you compiled from source, run `sudo ./flat` from the project directory instea
 
 When both `-ip` and `-port` are given, a flow must match both.
 
+### Output
+
+```text
+TIME      PROTO      LATENCY   TREND        TTL  CLIENT                  SERVER
+17:25:01  TCP      11.482 ms   ▄▄▅▄         57   192.168.1.20:51514      1.1.1.1:443
+17:25:04  UDP     214.905 ms   ▅▅█          55   192.168.1.20:58821      9.9.9.9:53
+```
+
+- **LATENCY** is green under 50 ms, yellow under 150 ms, and red from there on.
+- **TREND** shows the last 10 latencies of that server, with the newest on the right. A bar goes one step up each time the latency doubles: `▁` is under 2 ms and `█` is 128 ms or more.
+
 ## Flags
 
 **flat** supports four flags at the moment:
