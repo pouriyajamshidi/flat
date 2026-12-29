@@ -23,13 +23,13 @@ func TestTrendKeepsTheLatestLatenciesOfEachServer(t *testing.T) {
 	tcp := endpoint{netip.MustParseAddrPort("1.1.1.1:443"), 6}
 	udp := endpoint{netip.MustParseAddrPort("1.1.1.1:443"), 17}
 
-	trends.add(tcp, 200, now)
+	trends.add(tcp, 200, 57, now)
 	for range trendLength - 1 {
-		trends.add(tcp, 1, now)
+		trends.add(tcp, 1, 57, now)
 	}
 
-	trends.add(tcp, 100, now)
-	trends.add(udp, 200, now)
+	trends.add(tcp, 100, 57, now)
+	trends.add(udp, 200, 57, now)
 
 	require.Equal(t, "▁▁▁▁▁▁▁▁▁▇", string(trends[tcp].bars)) // The first one is gone
 	require.Equal(t, "█", string(trends[udp].bars))
@@ -40,8 +40,8 @@ func TestPruneForgetsQuietServers(t *testing.T) {
 	quiet := endpoint{netip.MustParseAddrPort("1.1.1.1:443"), 6}
 	active := endpoint{netip.MustParseAddrPort("9.9.9.9:53"), 17}
 
-	trends.add(quiet, 1, now)
-	trends.add(active, 1, now.Add(trendMaxAge))
+	trends.add(quiet, 1, 57, now)
+	trends.add(active, 1, 57, now.Add(trendMaxAge))
 	trends.Prune(now.Add(trendMaxAge + time.Second))
 
 	require.NotContains(t, trends, quiet)

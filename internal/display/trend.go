@@ -24,6 +24,7 @@ type trend struct {
 	bars                   []rune
 	count                  int
 	last, low, high, total float64
+	ttl                    uint8 // Of the last reply
 	lastSeen               time.Time
 }
 
@@ -33,10 +34,10 @@ type Trends map[endpoint]trend
 
 // Add remembers how long a reply took
 func (trends Trends) Add(reply packet.Packet, latency time.Duration) {
-	trends.add(serverOf(reply), toMs(latency), time.Now())
+	trends.add(serverOf(reply), toMs(latency), reply.TTL, time.Now())
 }
 
-func (trends Trends) add(server endpoint, ms float64, now time.Time) {
+func (trends Trends) add(server endpoint, ms float64, ttl uint8, now time.Time) {
 	trend, seen := trends[server]
 	if !seen {
 		trend.low, trend.high = ms, ms
@@ -52,6 +53,7 @@ func (trends Trends) add(server endpoint, ms float64, now time.Time) {
 	trend.low = min(trend.low, ms)
 	trend.high = max(trend.high, ms)
 	trend.total += ms
+	trend.ttl = ttl
 	trend.lastSeen = now
 
 	trends[server] = trend

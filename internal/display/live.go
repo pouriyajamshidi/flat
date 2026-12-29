@@ -57,8 +57,8 @@ func (trends Trends) formatLive(iface string, dropped uint64, height int) string
 	}
 	view.WriteString("  |  Ctrl+C to quit\n\n")
 
-	view.WriteString(color.Bold.Sprintf("%-7s%-*s%8s%11s%11s%11s%11s   %s",
-		"PROTO", width, "SERVER", "COUNT", "LAST ms", "MIN ms", "AVG ms", "MAX ms", "TREND") + "\n")
+	view.WriteString(color.Bold.Sprintf("%-7s%-*s%8s%11s%11s%11s%11s   %-5s%s",
+		"PROTO", width, "SERVER", "COUNT", "LAST ms", "MIN ms", "AVG ms", "MAX ms", "TTL", "TREND") + "\n")
 
 	// The title, the empty line, the header, the "more" line and the cursor take 5 lines
 	shown := min(len(servers), max(height-5, 1))
@@ -71,6 +71,7 @@ func (trends Trends) formatLive(iface string, dropped uint64, height int) string
 			fmt.Sprintf("%-*s%8d", width, server.addr, trend.count) +
 			lastColor.Sprintf("%11.3f", trend.last) +
 			fmt.Sprintf("%11.3f%11.3f%11.3f   ", trend.low, trend.total/float64(trend.count), trend.high) +
+			color.OpFuzzy.Sprintf("%-5d", trend.ttl) +
 			lastColor.Sprint(string(trend.bars)) + "\n")
 	}
 
