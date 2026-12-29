@@ -27,6 +27,11 @@ struct {
     __uint(max_entries, 1);
 } dropped SEC(".maps");
 
+// The IP and port the user asked for, set by user space before loading
+volatile const bool filter_by_ip = false;
+volatile const struct in6_addr filter_ip = {}; // IPv4 is in the IPv4-mapped IPv6 form
+volatile const __u16 filter_port = 0;          // 0 means any port
+
 struct packet_t {
     struct in6_addr src_ip;
     struct in6_addr dst_ip;
@@ -158,7 +163,6 @@ static inline bool handle_ip_segment(struct __sk_buff* skb, __u32 offset, struct
         pkt->dst_port = tcp->dest;
         pkt->syn = tcp->syn;
         pkt->ack = tcp->ack;
-        pkt->ts = bpf_ktime_get_ns();
 
         return true;
 
@@ -170,13 +174,29 @@ static inline bool handle_ip_segment(struct __sk_buff* skb, __u32 offset, struct
 
         pkt->src_port = udp->source;
         pkt->dst_port = udp->dest;
-        pkt->ts = bpf_ktime_get_ns();
 
         return true;
 
     default:
         return false;
     }
+}
+
+static inline bool is_filter_ip(struct in6_addr* ip) {
+    return ip->in6_u.u6_addr32[0] == filter_ip.in6_u.u6_addr32[0] &&
+           ip->in6_u.u6_addr32[1] == filter_ip.in6_u.u6_addr32[1] &&
+           ip->in6_u.u6_addr32[2] == filter_ip.in6_u.u6_addr32[2] &&
+           ip->in6_u.u6_addr32[3] == filter_ip.in6_u.u6_addr32[3];
+}
+
+static inline bool ip_matches(struct packet_t* pkt) {
+    return !filter_by_ip || is_filter_ip(&pkt->src_ip) || is_filter_ip(&pkt->dst_ip);
+}
+
+static inline bool port_matches(struct packet_t* pkt) {
+    __be16 port = bpf_htons(filter_port);
+
+    return port == 0 || pkt->src_port == port || pkt->dst_port == port;
 }
 
 SEC("tc")
@@ -193,13 +213,15 @@ int flat(struct __sk_buff* skb) {
 
     __u32 offset = 0;
 
-    if (!handle_ip_packet(skb, &offset, &pkt)) {
+    if (!handle_ip_packet(skb, &offset, &pkt) || !ip_matches(&pkt)) {
         return TC_ACT_UNSPEC;
     }
 
-    if (!handle_ip_segment(skb, offset, &pkt)) {
+    if (!handle_ip_segment(skb, offset, &pkt) || !port_matches(&pkt)) {
         return TC_ACT_UNSPEC;
     }
+
+    pkt.ts = bpf_ktime_get_ns();
 
     // Fails when the ring buffer is full, i.e. user space is not keeping up
     if (bpf_ringbuf_output(&pipe, &pkt, sizeof(pkt), 0) < 0) {

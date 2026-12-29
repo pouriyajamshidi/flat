@@ -39,12 +39,32 @@ func setRlimit() error {
 	})
 }
 
-func (p *probe) loadObjects() error {
+func (p *probe) loadObjects(userInput types.UserInput) error {
 	log.Printf("Loading probe object into kernel")
+
+	spec, err := loadProbe()
+	if err != nil {
+		return err
+	}
+
+	// The eBPF program drops the packets that do not match the user's filters
+	if userInput.IP.IsValid() {
+		if err := spec.Variables["filter_by_ip"].Set(true); err != nil {
+			return err
+		}
+
+		if err := spec.Variables["filter_ip"].Set(userInput.IP.As16()); err != nil {
+			return err
+		}
+	}
+
+	if err := spec.Variables["filter_port"].Set(userInput.Port); err != nil {
+		return err
+	}
 
 	objs := probeObjects{}
 
-	if err := loadProbeObjects(&objs, nil); err != nil {
+	if err := spec.LoadAndAssign(&objs, nil); err != nil {
 		return err
 	}
 
@@ -118,7 +138,7 @@ func (p *probe) createFilters() error {
 	return nil
 }
 
-func newProbe(iface netlink.Link) (*probe, error) {
+func newProbe(userInput types.UserInput) (*probe, error) {
 	log.Println("Creating a new probe")
 
 	handle, err := netlink.NewHandle(unix.NETLINK_ROUTE)
@@ -129,11 +149,11 @@ func newProbe(iface netlink.Link) (*probe, error) {
 	}
 
 	prbe := probe{
-		iface:  iface,
+		iface:  userInput.Interface,
 		handle: handle,
 	}
 
-	if err := prbe.loadObjects(); err != nil {
+	if err := prbe.loadObjects(userInput); err != nil {
 		log.Printf("Failed loading probe objects: %v", err)
 		prbe.Close()
 		return nil, err
@@ -232,20 +252,6 @@ func (p *probe) removeFilters() (int, error) {
 	return filtersLeft, firstErr
 }
 
-// matchesFilter reports whether a packet matches the user's IP and port filters.
-// A filter that is not set matches everything.
-func matchesFilter(pkt packet.Packet, userInput types.UserInput) bool {
-	if userInput.IP.IsValid() && userInput.IP != pkt.SrcIP.Unmap() && userInput.IP != pkt.DstIP.Unmap() {
-		return false
-	}
-
-	if userInput.Port != 0 && userInput.Port != pkt.SrcPort && userInput.Port != pkt.DstPort {
-		return false
-	}
-
-	return true
-}
-
 // droppedPackets returns how many packets did not fit in the ring buffer, summed over all CPUs
 func (p *probe) droppedPackets() (uint64, error) {
 	var perCPU []uint64
@@ -274,7 +280,7 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 
 	flows := make(flowtable.FlowTable)
 
-	probe, err := newProbe(userInput.Interface)
+	probe, err := newProbe(userInput)
 
 	if err != nil {
 		return err
@@ -313,9 +319,7 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 				continue
 			}
 
-			if matchesFilter(packetAttrs, userInput) {
-				packet.CalcLatency(packetAttrs, flows)
-			}
+			packet.CalcLatency(packetAttrs, flows)
 
 		case errors.Is(err, os.ErrDeadlineExceeded): // No traffic, but housekeeping is due
 

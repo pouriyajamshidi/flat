@@ -6,6 +6,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/pouriyajamshidi/flat/internal/packets"
+	"github.com/pouriyajamshidi/flat/internal/types"
 	"github.com/stretchr/testify/require"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
@@ -16,7 +17,7 @@ const tcActUnspec = ^uint32(0)
 
 func TestTCPv4SYNPacket(t *testing.T) {
 	prbe := probe{}
-	err := prbe.loadObjects()
+	err := prbe.loadObjects(types.UserInput{})
 	require.NoError(t, err)
 
 	in := packets.TCPv4SYN()
@@ -29,7 +30,7 @@ func TestTCPv4SYNPacket(t *testing.T) {
 
 func TestTCPv4ACKPacket(t *testing.T) {
 	prbe := probe{}
-	err := prbe.loadObjects()
+	err := prbe.loadObjects(types.UserInput{})
 	require.NoError(t, err)
 
 	in := packets.TCPv4ACK()
@@ -42,7 +43,7 @@ func TestTCPv4ACKPacket(t *testing.T) {
 
 func TestTCPv4SYNACKPacket(t *testing.T) {
 	prbe := probe{}
-	err := prbe.loadObjects()
+	err := prbe.loadObjects(types.UserInput{})
 	require.NoError(t, err)
 
 	in := packets.TCPv4SYNACK()
@@ -55,7 +56,7 @@ func TestTCPv4SYNACKPacket(t *testing.T) {
 
 func TestDroppedPacketsWhenRingBufferIsFull(t *testing.T) {
 	prbe := probe{}
-	err := prbe.loadObjects()
+	err := prbe.loadObjects(types.UserInput{})
 	require.NoError(t, err)
 	defer prbe.bpfObjects.Close()
 
@@ -123,7 +124,7 @@ func listFilters(t *testing.T, iface netlink.Link) []netlink.Filter {
 func TestCloseRemovesOwnQdisc(t *testing.T) {
 	lo := privateLoopback(t)
 
-	prbe, err := newProbe(lo)
+	prbe, err := newProbe(types.UserInput{Interface: lo})
 	require.NoError(t, err)
 	require.True(t, hasClsact(t, lo))
 	require.Len(t, listFilters(t, lo), 4)
@@ -136,12 +137,12 @@ func TestCloseKeepsQdiscAndFiltersOfOthers(t *testing.T) {
 	lo := privateLoopback(t)
 
 	// A second probe plays the role of another tc program
-	other, err := newProbe(lo)
+	other, err := newProbe(types.UserInput{Interface: lo})
 	require.NoError(t, err)
 	otherFilters := listFilters(t, lo)
 	require.Len(t, otherFilters, 4)
 
-	prbe, err := newProbe(lo)
+	prbe, err := newProbe(types.UserInput{Interface: lo})
 	require.NoError(t, err)
 	require.Len(t, listFilters(t, lo), 8)
 
@@ -154,10 +155,10 @@ func TestCloseKeepsQdiscAndFiltersOfOthers(t *testing.T) {
 func TestCloseKeepsOwnQdiscWhenOthersUseIt(t *testing.T) {
 	lo := privateLoopback(t)
 
-	prbe, err := newProbe(lo)
+	prbe, err := newProbe(types.UserInput{Interface: lo})
 	require.NoError(t, err)
 
-	other, err := newProbe(lo)
+	other, err := newProbe(types.UserInput{Interface: lo})
 	require.NoError(t, err)
 
 	require.NoError(t, prbe.Close())
@@ -179,7 +180,7 @@ func TestCloseAfterPartialStartup(t *testing.T) {
 	handle, err = netlink.NewHandle()
 	require.NoError(t, err)
 	prbe = probe{iface: lo, handle: handle}
-	require.NoError(t, prbe.loadObjects())
+	require.NoError(t, prbe.loadObjects(types.UserInput{}))
 	require.NoError(t, prbe.createQdisc())
 	require.NoError(t, prbe.Close())
 	require.False(t, hasClsact(t, lo))
@@ -194,7 +195,7 @@ func TestNewProbeRefusesIngressQdisc(t *testing.T) {
 		Parent:    netlink.HANDLE_INGRESS,
 	}}))
 
-	_, err := newProbe(lo)
+	_, err := newProbe(types.UserInput{Interface: lo})
 	require.ErrorContains(t, err, "ingress qdisc")
 	require.Empty(t, listFilters(t, lo))
 }
