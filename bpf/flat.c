@@ -8,9 +8,11 @@
 // vmlinux.h only has types, so the macros we need are defined here
 #define ETH_P_IP         0x0800
 #define ETH_P_IPV6       0x86DD
-#define TC_ACT_OK        0
+#define TC_ACT_UNSPEC    (-1) // Let the tc filters after ours see the packet too
 #define PACKET_BROADCAST 1
 #define PACKET_MULTICAST 2
+#define IP_OFFSET        0x1fff // Fragment offset bits of the IPv4 frag_off field
+#define MAX_HEADERS      94     // Most we ever read: Ethernet (14) + IPv4 with options (60) + TCP (20)
 
 struct {
     __uint(type, BPF_MAP_TYPE_RINGBUF);
@@ -25,6 +27,11 @@ struct {
     __uint(max_entries, 1);
 } dropped SEC(".maps");
 
+// The IP and port the user asked for, set by user space before loading
+volatile const bool filter_by_ip = false;
+volatile const struct in6_addr filter_ip = {}; // IPv4 is in the IPv4-mapped IPv6 form
+volatile const __u16 filter_port = 0;          // 0 means any port
+
 struct packet_t {
     struct in6_addr src_ip;
     struct in6_addr dst_ip;
@@ -37,28 +44,65 @@ struct packet_t {
     __u64 ts;
 };
 
-static inline int handle_ip_packet(void* head, void* tail, __u32* offset, struct packet_t* pkt) {
-    struct ethhdr* eth = head;
+// Returns the header at the given offset, or NULL if the packet is too short for it.
+// Pulling is slow, so only do it when the header is not in the readable part.
+static __always_inline void* read_header(struct __sk_buff* skb, __u32 offset, __u32 size) {
+    void* header = (void*)(long)skb->data + offset;
+    void* tail = (void*)(long)skb->data_end; // End of the readable part
+
+    if (header + size > tail) {
+        if (skb->len < offset + size) {
+            return NULL;
+        }
+
+        if (bpf_skb_pull_data(skb, skb->len < MAX_HEADERS ? skb->len : MAX_HEADERS) < 0) {
+            return NULL;
+        }
+
+        // Pulling can move the packet, so get the pointers again
+        header = (void*)(long)skb->data + offset;
+        tail = (void*)(long)skb->data_end;
+
+        if (header + size > tail) {
+            return NULL;
+        }
+    }
+
+    return header;
+}
+
+// Returns true for a TCP or UDP packet
+static inline bool handle_ip_packet(struct __sk_buff* skb, __u32* offset, struct packet_t* pkt) {
+    struct ethhdr* eth;
     struct iphdr* ip;
     struct ipv6hdr* ipv6;
 
+    eth = read_header(skb, 0, sizeof(struct ethhdr));
+    if (!eth) { // Not an Ethernet frame
+        return false;
+    }
+
     switch (bpf_ntohs(eth->h_proto)) {
     case ETH_P_IP:
-        if (head + sizeof(struct ethhdr) + sizeof(struct iphdr) > tail) { // If the next layer is not IP, let the packet pass
-            return TC_ACT_OK;
+        ip = read_header(skb, sizeof(struct ethhdr), sizeof(struct iphdr));
+        if (!ip) {
+            return false;
         }
 
-        ip = head + sizeof(struct ethhdr);
-
         if (ip->ihl < 5) { // Malformed header
-            return TC_ACT_OK;
+            return false;
         }
 
         // IHL is in 4-byte words and includes any IP options
         *offset = sizeof(struct ethhdr) + ip->ihl * 4;
 
         if (ip->protocol != IPPROTO_TCP && ip->protocol != IPPROTO_UDP) {
-            return TC_ACT_OK;
+            return false;
+        }
+
+        // Only the first fragment has the TCP or UDP header, the others are all payload
+        if (ip->frag_off & bpf_htons(IP_OFFSET)) {
+            return false;
         }
 
         // Create IPv4-Mapped IPv6 Address
@@ -72,19 +116,18 @@ static inline int handle_ip_packet(void* head, void* tail, __u32* offset, struct
         pkt->protocol = ip->protocol;
         pkt->ttl = ip->ttl;
 
-        return 1; // We have a TCP or UDP packet!
+        return true;
 
     case ETH_P_IPV6:
-        *offset = sizeof(struct ethhdr) + sizeof(struct ipv6hdr);
-
-        if (head + (*offset) > tail) {
-            return TC_ACT_OK;
+        ipv6 = read_header(skb, sizeof(struct ethhdr), sizeof(struct ipv6hdr));
+        if (!ipv6) {
+            return false;
         }
 
-        ipv6 = head + sizeof(struct ethhdr);
+        *offset = sizeof(struct ethhdr) + sizeof(struct ipv6hdr);
 
         if (ipv6->nexthdr != IPPROTO_TCP && ipv6->nexthdr != IPPROTO_UDP) {
-            return TC_ACT_OK;
+            return false;
         }
 
         pkt->src_ip = ipv6->saddr;
@@ -93,72 +136,74 @@ static inline int handle_ip_packet(void* head, void* tail, __u32* offset, struct
         pkt->protocol = ipv6->nexthdr;
         pkt->ttl = ipv6->hop_limit;
 
-        return 1; // We have a TCP or UDP packet!
+        return true;
 
     default:
-        return TC_ACT_OK;
+        return false;
     }
 }
 
-static inline int handle_ip_segment(void* head, void* tail, __u32* offset, struct packet_t* pkt) {
+// Returns true for a packet that user space needs: TCP SYN, SYN/ACK or any UDP
+static inline bool handle_ip_segment(struct __sk_buff* skb, __u32 offset, struct packet_t* pkt) {
     struct tcphdr* tcp;
     struct udphdr* udp;
 
     switch (pkt->protocol) {
     case IPPROTO_TCP:
-        if (head + *offset + sizeof(struct tcphdr) > tail) {
-            return TC_ACT_OK;
+        tcp = read_header(skb, offset, sizeof(struct tcphdr));
+        if (!tcp) {
+            return false;
         }
 
-        tcp = head + *offset;
-
         if (!tcp->syn) { // We only care about SYN and SYN/ACK
-            return TC_ACT_OK;
+            return false;
         }
 
         pkt->src_port = tcp->source;
         pkt->dst_port = tcp->dest;
         pkt->syn = tcp->syn;
         pkt->ack = tcp->ack;
-        pkt->ts = bpf_ktime_get_ns();
 
-        return 1;
+        return true;
 
     case IPPROTO_UDP:
-        if (head + *offset + sizeof(struct udphdr) > tail) {
-            return TC_ACT_OK;
+        udp = read_header(skb, offset, sizeof(struct udphdr));
+        if (!udp) {
+            return false;
         }
-
-        udp = head + *offset;
 
         pkt->src_port = udp->source;
         pkt->dst_port = udp->dest;
-        pkt->ts = bpf_ktime_get_ns();
 
-        return 1;
+        return true;
 
     default:
-        return TC_ACT_OK;
+        return false;
     }
+}
+
+static inline bool is_filter_ip(struct in6_addr* ip) {
+    return ip->in6_u.u6_addr32[0] == filter_ip.in6_u.u6_addr32[0] &&
+           ip->in6_u.u6_addr32[1] == filter_ip.in6_u.u6_addr32[1] &&
+           ip->in6_u.u6_addr32[2] == filter_ip.in6_u.u6_addr32[2] &&
+           ip->in6_u.u6_addr32[3] == filter_ip.in6_u.u6_addr32[3];
+}
+
+static inline bool ip_matches(struct packet_t* pkt) {
+    return !filter_by_ip || is_filter_ip(&pkt->src_ip) || is_filter_ip(&pkt->dst_ip);
+}
+
+static inline bool port_matches(struct packet_t* pkt) {
+    __be16 port = bpf_htons(filter_port);
+
+    return port == 0 || pkt->src_port == port || pkt->dst_port == port;
 }
 
 SEC("tc")
 int flat(struct __sk_buff* skb) {
-
-    if (bpf_skb_pull_data(skb, 0) < 0) {
-        return TC_ACT_OK;
-    }
-
     // We only want unicast packets
     if (skb->pkt_type == PACKET_BROADCAST || skb->pkt_type == PACKET_MULTICAST) {
-        return TC_ACT_OK;
-    }
-
-    void* head = (void*)(long)skb->data;     // Start of the packet data
-    void* tail = (void*)(long)skb->data_end; // End of the packet data
-
-    if (head + sizeof(struct ethhdr) > tail) { // Not an Ethernet frame
-        return TC_ACT_OK;
+        return TC_ACT_UNSPEC;
     }
 
     // Zero it, since IPv4 packets only fill part of the address fields.
@@ -168,13 +213,15 @@ int flat(struct __sk_buff* skb) {
 
     __u32 offset = 0;
 
-    if (handle_ip_packet(head, tail, &offset, &pkt) == TC_ACT_OK) {
-        return TC_ACT_OK;
+    if (!handle_ip_packet(skb, &offset, &pkt) || !ip_matches(&pkt)) {
+        return TC_ACT_UNSPEC;
     }
 
-    if (handle_ip_segment(head, tail, &offset, &pkt) == TC_ACT_OK) {
-        return TC_ACT_OK;
+    if (!handle_ip_segment(skb, offset, &pkt) || !port_matches(&pkt)) {
+        return TC_ACT_UNSPEC;
     }
+
+    pkt.ts = bpf_ktime_get_ns();
 
     // Fails when the ring buffer is full, i.e. user space is not keeping up
     if (bpf_ringbuf_output(&pipe, &pkt, sizeof(pkt), 0) < 0) {
@@ -185,7 +232,7 @@ int flat(struct __sk_buff* skb) {
         }
     }
 
-    return TC_ACT_OK;
+    return TC_ACT_UNSPEC;
 }
 
 char _license[] SEC("license") = "Dual MIT/GPL";

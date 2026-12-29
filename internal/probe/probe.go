@@ -9,6 +9,7 @@ import (
 
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/pouriyajamshidi/flat/clsact"
+	"github.com/pouriyajamshidi/flat/internal/display"
 	"github.com/pouriyajamshidi/flat/internal/flowtable"
 	"github.com/pouriyajamshidi/flat/internal/packet"
 	"github.com/pouriyajamshidi/flat/internal/types"
@@ -26,9 +27,8 @@ const twentyMegaBytes = tenMegaBytes * 2
 type probe struct {
 	iface      netlink.Link
 	handle     *netlink.Handle
-	qdisc      *clsact.ClsAct
+	qdisc      *clsact.ClsAct // Only set if we created it
 	bpfObjects *probeObjects
-	filters    []*netlink.BpfFilter
 }
 
 func setRlimit() error {
@@ -40,12 +40,32 @@ func setRlimit() error {
 	})
 }
 
-func (p *probe) loadObjects() error {
+func (p *probe) loadObjects(userInput types.UserInput) error {
 	log.Printf("Loading probe object into kernel")
+
+	spec, err := loadProbe()
+	if err != nil {
+		return err
+	}
+
+	// The eBPF program drops the packets that do not match the user's filters
+	if userInput.IP.IsValid() {
+		if err := spec.Variables["filter_by_ip"].Set(true); err != nil {
+			return err
+		}
+
+		if err := spec.Variables["filter_ip"].Set(userInput.IP.As16()); err != nil {
+			return err
+		}
+	}
+
+	if err := spec.Variables["filter_port"].Set(userInput.Port); err != nil {
+		return err
+	}
 
 	objs := probeObjects{}
 
-	if err := loadProbeObjects(&objs, nil); err != nil {
+	if err := spec.LoadAndAssign(&objs, nil); err != nil {
 		return err
 	}
 
@@ -57,63 +77,60 @@ func (p *probe) loadObjects() error {
 func (p *probe) createQdisc() error {
 	log.Printf("Creating clsact qdisc")
 
-	p.qdisc = clsact.NewClsAct(&netlink.QdiscAttrs{
+	qdisc := clsact.NewClsAct(&netlink.QdiscAttrs{
 		LinkIndex: p.iface.Attrs().Index,
 		Handle:    netlink.MakeHandle(0xffff, 0),
 		Parent:    netlink.HANDLE_CLSACT,
 	})
 
-	if err := p.handle.QdiscAdd(p.qdisc); err != nil {
-		if err := p.handle.QdiscReplace(p.qdisc); err != nil {
-			return err
+	err := p.handle.QdiscAdd(qdisc)
+	if errors.Is(err, unix.EEXIST) {
+		return p.checkExistingQdisc()
+	}
+	if err != nil {
+		return err
+	}
+
+	p.qdisc = qdisc
+
+	return nil
+}
+
+// checkExistingQdisc makes sure the qdisc of another program is one we can use.
+// The older ingress qdisc sits in the same place, but it never sees outgoing packets.
+func (p *probe) checkExistingQdisc() error {
+	qdiscs, err := p.handle.QdiscList(p.iface)
+	if err != nil {
+		return err
+	}
+
+	for _, qdisc := range qdiscs {
+		if qdisc.Type() == "clsact" {
+			log.Printf("Using the clsact qdisc that is already there")
+			return nil
 		}
 	}
 
-	return nil
+	return errors.New("the interface already has an ingress qdisc, flat needs a clsact qdisc")
 }
 
 func (p *probe) createFilters() error {
 	log.Printf("Creating qdisc ingress/egress filters")
 
-	addFilter := func(attrs netlink.FilterAttrs) {
-		p.filters = append(p.filters, &netlink.BpfFilter{
-			FilterAttrs:  attrs,
-			Fd:           p.bpfObjects.probePrograms.Flat.FD(),
-			DirectAction: true,
-		})
-	}
+	for _, protocol := range []uint16{unix.ETH_P_IP, unix.ETH_P_IPV6} {
+		for _, parent := range []uint32{netlink.HANDLE_MIN_INGRESS, netlink.HANDLE_MIN_EGRESS} {
+			filter := &netlink.BpfFilter{
+				FilterAttrs: netlink.FilterAttrs{
+					LinkIndex: p.iface.Attrs().Index,
+					Handle:    netlink.MakeHandle(0xffff, 0),
+					Parent:    parent,
+					Protocol:  protocol,
+				},
+				Fd:           p.bpfObjects.Flat.FD(),
+				DirectAction: true,
+			}
 
-	addFilter(netlink.FilterAttrs{
-		LinkIndex: p.iface.Attrs().Index,
-		Handle:    netlink.MakeHandle(0xffff, 0),
-		Parent:    netlink.HANDLE_MIN_INGRESS,
-		Protocol:  unix.ETH_P_IP,
-	})
-
-	addFilter(netlink.FilterAttrs{
-		LinkIndex: p.iface.Attrs().Index,
-		Handle:    netlink.MakeHandle(0xffff, 0),
-		Parent:    netlink.HANDLE_MIN_EGRESS,
-		Protocol:  unix.ETH_P_IP,
-	})
-
-	addFilter(netlink.FilterAttrs{
-		LinkIndex: p.iface.Attrs().Index,
-		Handle:    netlink.MakeHandle(0xffff, 0),
-		Parent:    netlink.HANDLE_MIN_INGRESS,
-		Protocol:  unix.ETH_P_IPV6,
-	})
-
-	addFilter(netlink.FilterAttrs{
-		LinkIndex: p.iface.Attrs().Index,
-		Handle:    netlink.MakeHandle(0xffff, 0),
-		Parent:    netlink.HANDLE_MIN_EGRESS,
-		Protocol:  unix.ETH_P_IPV6,
-	})
-
-	for _, filter := range p.filters {
-		if err := p.handle.FilterAdd(filter); err != nil {
-			if err := p.handle.FilterReplace(filter); err != nil {
+			if err := p.handle.FilterAdd(filter); err != nil {
 				return err
 			}
 		}
@@ -122,7 +139,7 @@ func (p *probe) createFilters() error {
 	return nil
 }
 
-func newProbe(iface netlink.Link) (*probe, error) {
+func newProbe(userInput types.UserInput) (*probe, error) {
 	log.Println("Creating a new probe")
 
 	handle, err := netlink.NewHandle(unix.NETLINK_ROUTE)
@@ -133,11 +150,11 @@ func newProbe(iface netlink.Link) (*probe, error) {
 	}
 
 	prbe := probe{
-		iface:  iface,
+		iface:  userInput.Interface,
 		handle: handle,
 	}
 
-	if err := prbe.loadObjects(); err != nil {
+	if err := prbe.loadObjects(userInput); err != nil {
 		log.Printf("Failed loading probe objects: %v", err)
 		prbe.Close()
 		return nil, err
@@ -161,9 +178,10 @@ func newProbe(iface netlink.Link) (*probe, error) {
 // Close removes whatever the probe has set up so far.
 // It keeps going on errors so a partially created probe is still cleaned up.
 func (p *probe) Close() error {
-	var firstErr error
+	filtersLeft, firstErr := p.removeFilters()
 
-	if p.qdisc != nil {
+	// Deleting the qdisc also deletes all filters on it, so only do that when none are left
+	if p.qdisc != nil && firstErr == nil && filtersLeft == 0 {
 		log.Println("Removing qdisc")
 		if err := p.handle.QdiscDel(p.qdisc); err != nil {
 			log.Printf("Failed deleting qdisc: %v", err)
@@ -187,18 +205,52 @@ func (p *probe) Close() error {
 	return firstErr
 }
 
-// matchesFilter reports whether a packet matches the user's IP and port filters.
-// A filter that is not set matches everything.
-func matchesFilter(pkt packet.Packet, userInput types.UserInput) bool {
-	if userInput.IP.IsValid() && userInput.IP != pkt.SrcIP.Unmap() && userInput.IP != pkt.DstIP.Unmap() {
-		return false
+// removeFilters deletes only our own filters and returns how many filters of other programs are left
+func (p *probe) removeFilters() (int, error) {
+	if p.bpfObjects == nil {
+		return 0, nil
 	}
 
-	if userInput.Port != 0 && userInput.Port != pkt.SrcPort && userInput.Port != pkt.DstPort {
-		return false
+	log.Println("Removing qdisc filters")
+
+	info, err := p.bpfObjects.Flat.Info()
+	if err != nil {
+		log.Printf("Failed getting eBPF program info: %v", err)
+		return 0, err
 	}
 
-	return true
+	// Every kernel that has ring buffers also has program IDs
+	id, _ := info.ID()
+
+	var firstErr error
+	filtersLeft := 0
+
+	for _, parent := range []uint32{netlink.HANDLE_MIN_INGRESS, netlink.HANDLE_MIN_EGRESS} {
+		filters, err := p.handle.FilterList(p.iface, parent)
+		if err != nil {
+			log.Printf("Failed listing filters: %v", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+
+		for _, filter := range filters {
+			bpfFilter, ok := filter.(*netlink.BpfFilter)
+			if !ok || bpfFilter.Id != int(id) {
+				filtersLeft++
+				continue
+			}
+
+			if err := p.handle.FilterDel(filter); err != nil {
+				log.Printf("Failed deleting filter: %v", err)
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+	}
+
+	return filtersLeft, firstErr
 }
 
 // droppedPackets returns how many packets did not fit in the ring buffer, summed over all CPUs
@@ -227,15 +279,10 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 		return err
 	}
 
-	flowtable := flowtable.NewFlowTable()
+	flows := make(flowtable.FlowTable)
+	trends := make(display.Trends)
 
-	go func() {
-		for range flowtable.Ticker.C {
-			flowtable.Prune()
-		}
-	}()
-
-	probe, err := newProbe(userInput.Interface)
+	probe, err := newProbe(userInput)
 
 	if err != nil {
 		return err
@@ -251,36 +298,73 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 	}
 	defer reader.Close()
 
-	eventChan := make(chan []byte)
+	// Closing the reader makes ReadInto return right away
+	stop := context.AfterFunc(ctx, func() { reader.Close() })
+	defer stop()
 
-	go func() {
-		for {
-			event, err := reader.Read()
-			if errors.Is(err, os.ErrClosed) { // The reader is closed on shutdown
-				return
-			}
-			if err != nil {
-				log.Printf("Failed reading from ringbuf: %v", err)
-				return
-			}
+	const refreshInterval = 500 * time.Millisecond
+	const housekeepingInterval = 10 * time.Second
 
-			eventChan <- event.RawSample
-		}
-	}()
+	nextRefresh := time.Now().Add(refreshInterval)
+	nextHousekeeping := time.Now().Add(housekeepingInterval)
+	reader.SetDeadline(nextRefresh)
 
-	dropTicker := time.NewTicker(10 * time.Second)
-	defer dropTicker.Stop()
+	if userInput.Live {
+		display.ClearScreen()
+	} else {
+		display.PrintHeader()
+	}
 
+	var event ringbuf.Record // Reused for every event
 	var lastDropped uint64
 
 	for {
-		select {
-		case <-ctx.Done():
+		err := reader.ReadInto(&event)
+
+		switch {
+		case err == nil:
+			packetAttrs, ok := packet.UnmarshalBinary(event.RawSample)
+			if !ok {
+				log.Printf("Could not unmarshall packet: %+v", event.RawSample)
+				continue
+			}
+
+			latency, isReply := packet.CalcLatency(packetAttrs, flows)
+
+			switch {
+			case !isReply:
+			case userInput.Live:
+				trends.Add(packetAttrs, latency)
+			default:
+				display.PrintReply(packetAttrs, latency)
+			}
+
+		case errors.Is(err, os.ErrDeadlineExceeded): // No traffic, but housekeeping is due
+
+		case errors.Is(err, ringbuf.ErrClosed): // The reader is closed on shutdown
 			log.Printf("%v... Exiting", context.Cause(ctx))
-			flowtable.Ticker.Stop()
 			return probe.Close()
 
-		case <-dropTicker.C:
+		default:
+			log.Printf("Failed reading from ringbuf: %v", err)
+			probe.Close()
+			return err
+		}
+
+		// The deadline may never pass under constant traffic, so check the time too
+		if time.Now().Before(nextRefresh) {
+			continue
+		}
+
+		nextRefresh = time.Now().Add(refreshInterval)
+		reader.SetDeadline(nextRefresh)
+
+		if time.Now().After(nextHousekeeping) {
+			nextHousekeeping = time.Now().Add(housekeepingInterval)
+
+			flows.Prune()
+			trends.Prune(time.Now())
+
 			dropped, err := probe.droppedPackets()
 			if err != nil {
 				log.Printf("Failed reading dropped packet count: %v", err)
@@ -292,17 +376,11 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 			}
 
 			lastDropped = dropped
+		}
 
-		case pkt := <-eventChan:
-			packetAttrs, ok := packet.UnmarshalBinary(pkt)
-			if !ok {
-				log.Printf("Could not unmarshall packet: %+v", pkt)
-				continue
-			}
-
-			if matchesFilter(packetAttrs, userInput) {
-				packet.CalcLatency(packetAttrs, flowtable)
-			}
+		// Draw last, so it covers the log lines from above
+		if userInput.Live {
+			trends.Draw(userInput.Interface.Attrs().Name, lastDropped)
 		}
 	}
 }

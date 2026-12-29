@@ -2,78 +2,37 @@ package packet
 
 import (
 	"encoding/binary"
-	"hash/fnv"
 	"log"
 	"net/netip"
+	"time"
 
-	"github.com/gookit/color"
 	"github.com/pouriyajamshidi/flat/internal/flowtable"
-)
-
-var (
-	colorLightYellow = color.LightYellow.Printf
-	colorCyan        = color.Cyan.Printf
 )
 
 // Packet represents a TCP or UDP packet
 type Packet struct {
-	SrcIP     netip.Addr
-	DstIP     netip.Addr
-	SrcPort   uint16
-	DstPort   uint16
-	Protocol  uint8
+	flowtable.Flow
 	TTL       uint8
 	Syn       bool
 	Ack       bool
 	TimeStamp uint64
 }
 
-func hash(value []byte) uint64 {
-	hash := fnv.New64a()
-	hash.Write(value)
-	return hash.Sum64()
-}
-
-// Hash hashes the packets based on their 5-tuple hash
-func (pkt *Packet) Hash() uint64 {
-	tmp := make([]byte, 2)
-
-	var src []byte
-	var dst []byte
-	var proto []byte
-
-	binary.BigEndian.PutUint16(tmp, pkt.SrcPort)
-	src = append(pkt.SrcIP.AsSlice(), tmp...)
-
-	binary.BigEndian.PutUint16(tmp, pkt.DstPort)
-	dst = append(pkt.DstIP.AsSlice(), tmp...)
-
-	binary.BigEndian.PutUint16(tmp, uint16(pkt.Protocol))
-	proto = append(proto, tmp...)
-
-	return hash(src) + hash(dst) + hash(proto)
-}
-
-// UnmarshalBinary builds and fills up the Packet struct coming from eBPF map
+// UnmarshalBinary builds and fills up the Packet struct coming from eBPF map.
+// It copies everything it needs, so the caller can reuse the buffer.
 func UnmarshalBinary(in []byte) (Packet, bool) {
-	srcIP, ok := netip.AddrFromSlice(in[0:16])
-
-	if !ok {
-		return Packet{}, ok
-	}
-
-	dstIP, ok := netip.AddrFromSlice(in[16:32])
-
-	if !ok {
-		return Packet{}, ok
+	if len(in) < 48 {
+		return Packet{}, false
 	}
 
 	return Packet{
-		SrcIP:     srcIP,
-		SrcPort:   binary.BigEndian.Uint16(in[32:34]),
-		DstIP:     dstIP,
-		DstPort:   binary.BigEndian.Uint16(in[34:36]),
-		Protocol:  in[36],
+		Flow: flowtable.Flow{
+			SrcIP:    netip.AddrFrom16([16]byte(in[0:16])),
+			DstIP:    netip.AddrFrom16([16]byte(in[16:32])),
+			SrcPort:  binary.BigEndian.Uint16(in[32:34]),
+			DstPort:  binary.BigEndian.Uint16(in[34:36]),
+			Protocol: in[36],
+		},
 		TTL:       in[37],
 		Syn:       in[38] == 1,
 		Ack:       in[39] == 1,
@@ -86,54 +45,36 @@ var ipProtoNums = map[uint8]string{
 	17: "UDP",
 }
 
-// CalcLatency calculates and displays flow latencies
-func CalcLatency(pkt Packet, table *flowtable.FlowTable) {
+// CalcLatency returns how long the reply took.
+// It returns false when the packet is not a reply to a request in the table.
+func CalcLatency(pkt Packet, table flowtable.FlowTable) (time.Duration, bool) {
 	proto, ok := ipProtoNums[pkt.Protocol]
 
 	if !ok {
 		log.Print("Failed fetching protocol number: ", pkt.Protocol)
-		return
+		return 0, false
 	}
-
-	pktHash := pkt.Hash()
 
 	// A SYN starts the measurement. A retransmitted SYN restarts it,
 	// so the retransmission wait is not counted as latency.
 	if pkt.Syn && !pkt.Ack {
-		table.Insert(pktHash, pkt.TimeStamp)
-		return
+		table[pkt.Flow] = pkt.TimeStamp
+		return 0, false
 	}
 
-	ts, ok := table.Get(pktHash)
+	// Only a packet going the other way can be a reply
+	request := pkt.Flow.Reverse()
+	ts, ok := table[request]
 
 	if !ok {
+		// UDP has no SYN, so a packet that answers nothing is a new request
 		if proto == "UDP" {
-			table.Insert(pktHash, pkt.TimeStamp)
+			table[pkt.Flow] = pkt.TimeStamp
 		}
-		return
+		return 0, false
 	}
 
-	if pkt.Ack {
-		colorCyan("(%v) | src: %v:%-7v\tdst: %v:%-9v\tTTL: %-4v\tlatency: %.3f ms\n",
-			proto,
-			pkt.DstIP.Unmap().String(),
-			pkt.DstPort,
-			pkt.SrcIP.Unmap().String(),
-			pkt.SrcPort,
-			pkt.TTL,
-			(float64(pkt.TimeStamp)-float64(ts))/1_000_000,
-		)
-		table.Remove(pktHash)
-	} else if proto == "UDP" {
-		colorLightYellow("(%v) | src: %v:%-7v\tdst: %v:%-9v\tTTL: %-4v\tlatency: %.3f ms\n",
-			proto,
-			pkt.DstIP.Unmap().String(),
-			pkt.DstPort,
-			pkt.SrcIP.Unmap().String(),
-			pkt.SrcPort,
-			pkt.TTL,
-			(float64(pkt.TimeStamp)-float64(ts))/1_000_000,
-		)
-		table.Remove(pktHash)
-	}
+	delete(table, request)
+
+	return time.Duration(pkt.TimeStamp - ts), true
 }

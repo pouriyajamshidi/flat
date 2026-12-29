@@ -1,6 +1,6 @@
 module github.com/pouriyajamshidi/flat
 
-go 1.26.8
+go 1.27.5
 
 require (
 	github.com/cilium/ebpf v0.22.0
@@ -8,12 +8,12 @@ require (
 	github.com/gookit/color v1.6.3
 	github.com/stretchr/testify v1.12.1
 	github.com/vishvananda/netlink v1.3.1
-	golang.org/x/sys v0.50.0
+	github.com/vishvananda/netns v0.0.5
+	golang.org/x/sys v0.51.0
 )
 
 require (
-	github.com/vishvananda/netns v0.0.5 // indirect
-	github.com/xo/terminfo v1.0.0 // indirect
+	github.com/xo/terminfo v1.5.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
+	golang.org/x/sync v0.23.0 // indirect
 )
