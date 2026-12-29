@@ -23,24 +23,17 @@ type Packet struct {
 	TimeStamp uint64
 }
 
-// UnmarshalBinary builds and fills up the Packet struct coming from eBPF map
+// UnmarshalBinary builds and fills up the Packet struct coming from eBPF map.
+// It copies everything it needs, so the caller can reuse the buffer.
 func UnmarshalBinary(in []byte) (Packet, bool) {
-	srcIP, ok := netip.AddrFromSlice(in[0:16])
-
-	if !ok {
-		return Packet{}, ok
-	}
-
-	dstIP, ok := netip.AddrFromSlice(in[16:32])
-
-	if !ok {
-		return Packet{}, ok
+	if len(in) < 48 {
+		return Packet{}, false
 	}
 
 	return Packet{
 		Flow: flowtable.Flow{
-			SrcIP:    srcIP,
-			DstIP:    dstIP,
+			SrcIP:    netip.AddrFrom16([16]byte(in[0:16])),
+			DstIP:    netip.AddrFrom16([16]byte(in[16:32])),
 			SrcPort:  binary.BigEndian.Uint16(in[32:34]),
 			DstPort:  binary.BigEndian.Uint16(in[34:36]),
 			Protocol: in[36],
