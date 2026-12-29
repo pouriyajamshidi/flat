@@ -4,14 +4,9 @@ import (
 	"encoding/binary"
 	"log"
 	"net/netip"
+	"time"
 
-	"github.com/gookit/color"
 	"github.com/pouriyajamshidi/flat/internal/flowtable"
-)
-
-var (
-	colorLightYellow = color.LightYellow.Printf
-	colorCyan        = color.Cyan.Printf
 )
 
 // Packet represents a TCP or UDP packet
@@ -50,20 +45,21 @@ var ipProtoNums = map[uint8]string{
 	17: "UDP",
 }
 
-// CalcLatency calculates and displays flow latencies
-func CalcLatency(pkt Packet, table flowtable.FlowTable) {
+// CalcLatency returns how long the reply took.
+// It returns false when the packet is not a reply to a request in the table.
+func CalcLatency(pkt Packet, table flowtable.FlowTable) (time.Duration, bool) {
 	proto, ok := ipProtoNums[pkt.Protocol]
 
 	if !ok {
 		log.Print("Failed fetching protocol number: ", pkt.Protocol)
-		return
+		return 0, false
 	}
 
 	// A SYN starts the measurement. A retransmitted SYN restarts it,
 	// so the retransmission wait is not counted as latency.
 	if pkt.Syn && !pkt.Ack {
 		table[pkt.Flow] = pkt.TimeStamp
-		return
+		return 0, false
 	}
 
 	// Only a packet going the other way can be a reply
@@ -75,23 +71,10 @@ func CalcLatency(pkt Packet, table flowtable.FlowTable) {
 		if proto == "UDP" {
 			table[pkt.Flow] = pkt.TimeStamp
 		}
-		return
+		return 0, false
 	}
 
 	delete(table, request)
 
-	printLatency := colorCyan
-	if proto == "UDP" {
-		printLatency = colorLightYellow
-	}
-
-	printLatency("(%v) | src: %v:%-7v\tdst: %v:%-9v\tTTL: %-4v\tlatency: %.3f ms\n",
-		proto,
-		pkt.DstIP.Unmap().String(),
-		pkt.DstPort,
-		pkt.SrcIP.Unmap().String(),
-		pkt.SrcPort,
-		pkt.TTL,
-		(float64(pkt.TimeStamp)-float64(ts))/1_000_000,
-	)
+	return time.Duration(pkt.TimeStamp - ts), true
 }

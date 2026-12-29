@@ -9,6 +9,7 @@ import (
 
 	"github.com/cilium/ebpf/ringbuf"
 	"github.com/pouriyajamshidi/flat/clsact"
+	"github.com/pouriyajamshidi/flat/internal/display"
 	"github.com/pouriyajamshidi/flat/internal/flowtable"
 	"github.com/pouriyajamshidi/flat/internal/packet"
 	"github.com/pouriyajamshidi/flat/internal/types"
@@ -305,6 +306,8 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 	nextHousekeeping := time.Now().Add(housekeepingInterval)
 	reader.SetDeadline(nextHousekeeping)
 
+	display.PrintHeader()
+
 	var event ringbuf.Record // Reused for every event
 	var lastDropped uint64
 
@@ -319,7 +322,9 @@ func Run(ctx context.Context, userInput types.UserInput) error {
 				continue
 			}
 
-			packet.CalcLatency(packetAttrs, flows)
+			if latency, ok := packet.CalcLatency(packetAttrs, flows); ok {
+				display.PrintReply(packetAttrs, latency)
+			}
 
 		case errors.Is(err, os.ErrDeadlineExceeded): // No traffic, but housekeeping is due
 

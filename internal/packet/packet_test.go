@@ -3,6 +3,7 @@ package packet
 import (
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/pouriyajamshidi/flat/internal/flowtable"
 	"github.com/stretchr/testify/require"
@@ -28,7 +29,9 @@ func TestSameDirectionUDPIsNotAReply(t *testing.T) {
 	second := newRequest(17, 2_000)
 
 	CalcLatency(first, table)
-	CalcLatency(second, table)
+	_, isReply := CalcLatency(second, table)
+
+	require.False(t, isReply)
 
 	// The latest request is still waiting for its reply
 	require.Equal(t, flowtable.FlowTable{first.Flow: 2_000}, table)
@@ -41,8 +44,10 @@ func TestUDPReplyMatches(t *testing.T) {
 	reply := Packet{Flow: request.Flow.Reverse(), TimeStamp: 2_000}
 
 	CalcLatency(request, table)
-	CalcLatency(reply, table)
+	latency, isReply := CalcLatency(reply, table)
 
+	require.True(t, isReply)
+	require.Equal(t, 1_000*time.Nanosecond, latency)
 	require.Empty(t, table)
 }
 
@@ -61,7 +66,9 @@ func TestRetransmittedSYNRestartsMeasurement(t *testing.T) {
 
 	synAck := Packet{Flow: syn.Flow.Reverse(), Syn: true, Ack: true, TimeStamp: 2_500}
 
-	CalcLatency(synAck, table)
+	latency, isReply := CalcLatency(synAck, table)
 
+	require.True(t, isReply)
+	require.Equal(t, 500*time.Nanosecond, latency)
 	require.Empty(t, table)
 }
